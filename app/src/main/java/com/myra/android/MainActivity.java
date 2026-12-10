@@ -1,20 +1,30 @@
 package com.myra.android;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
+import android.webkit.PermissionRequest;
 
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
 import com.chaquo.python.PyObject;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
 
     private WebView webView;
+    private PermissionRequest pendingWebPermissionRequest;
+
+    private static final int WEB_PERMISSION_REQUEST = 1001;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -27,6 +37,24 @@ public class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
 
         webView.setWebViewClient(new WebViewClient());
+
+        webView.setWebChromeClient(new WebChromeClient() {
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> handleWebPermission(request));
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(
+                    PermissionRequest request) {
+
+                if (pendingWebPermissionRequest == request) {
+                    pendingWebPermissionRequest = null;
+                }
+            }
+        });
+
         setContentView(webView);
 
         showMessage("MYRA is starting...");
@@ -34,12 +62,14 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 if (!Python.isStarted()) {
-                    Python.start(new AndroidPlatform(getApplicationContext()));
+                    Python.start(
+                        new AndroidPlatform(getApplicationContext())
+                    );
                 }
 
                 Python py = Python.getInstance();
 
-                // Set Android backend and private storage BEFORE importing MYRA.
+                // Android backend and private storage
                 PyObject os = py.getModule("os");
                 PyObject environ = os.get("environ");
 
@@ -60,7 +90,7 @@ public class MainActivity extends Activity {
                     dataDir
                 );
 
-                // Start Python web server and receive its local URL.
+                // Start Python web server
                 String url = py.getModule("myra_termux.web")
                     .callAttr("start_android_server")
                     .toString();
@@ -77,7 +107,135 @@ public class MainActivity extends Activity {
         }, "myra-python-start").start();
     }
 
+    private void handleWebPermission(PermissionRequest request) {
+
+        // Only allow the local MYRA server
+        Uri origin = request.getOrigin();
+        String host = origin.getHost();
+
+        if (host == null ||
+            !(host.equals("localhost") ||
+              host.equals("127.0.0.1") ||
+              host.equals("::1"))) {
+
+            request.deny();
+            return;
+        }
+
+        if (pendingWebPermissionRequest != null) {
+            pendingWebPermissionRequest.deny();
+        }
+
+        pendingWebPermissionRequest = request;
+
+        List<String> needed = new ArrayList<>();
+
+        String[] resources = request.getResources();
+
+        for (String resource : resources) {
+
+            if (resource.equals(
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+
+                if (checkSelfPermission(
+                        Manifest.permission.RECORD_AUDIO)
+                        != PackageManager.PERMISSION_GRANTED) {
+
+                    if (!needed.contains(
+                            Manifest.permission.RECORD_AUDIO)) {
+                        needed.add(Manifest.permission.RECORD_AUDIO);
+                    }
+                }
+            }
+
+            if (resource.equals(
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+
+                if (checkSelfPermission(
+                        Manifest.permission.CAMERA)
+                        != PackageManager.PERMISSION_GRANTED) {
+
+                    if (!needed.contains(
+                            Manifest.permission.CAMERA)) {
+                        needed.add(Manifest.permission.CAMERA);
+                    }
+                }
+            }
+        }
+
+        if (needed.isEmpty()) {
+            grantWebPermissions();
+        } else {
+            requestPermissions(
+                needed.toArray(new String[0]),
+                WEB_PERMISSION_REQUEST
+            );
+        }
+    }
+
+    private void grantWebPermissions() {
+
+        if (pendingWebPermissionRequest == null) {
+            return;
+        }
+
+        List<String> granted = new ArrayList<>();
+
+        for (String resource :
+                pendingWebPermissionRequest.getResources()) {
+
+            if (resource.equals(
+                    PermissionRequest.RESOURCE_AUDIO_CAPTURE)) {
+
+                if (checkSelfPermission(
+                        Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED) {
+
+                    granted.add(resource);
+                }
+            }
+
+            if (resource.equals(
+                    PermissionRequest.RESOURCE_VIDEO_CAPTURE)) {
+
+                if (checkSelfPermission(
+                        Manifest.permission.CAMERA)
+                        == PackageManager.PERMISSION_GRANTED) {
+
+                    granted.add(resource);
+                }
+            }
+        }
+
+        PermissionRequest request = pendingWebPermissionRequest;
+        pendingWebPermissionRequest = null;
+
+        if (granted.isEmpty()) {
+            request.deny();
+        } else {
+            request.grant(granted.toArray(new String[0]));
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode,
+            String[] permissions,
+            int[] grantResults) {
+
+        super.onRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults
+        );
+
+        if (requestCode == WEB_PERMISSION_REQUEST) {
+            grantWebPermissions();
+        }
+    }
+
     private void showMessage(String message) {
+
         if (webView == null) return;
 
         String safe = message
@@ -100,7 +258,24 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onDestroy() {
+
+        if (pendingWebPermissionRequest != null) {
+            pendingWebPermissionRequest.deny();
+            pendingWebPermissionRequest = null;
+        }
+
+        if (webView != null) {
+            webView.destroy();
+            webView = null;
+        }
+
+        super.onDestroy();
+    }
+
+    @Override
     public void onBackPressed() {
+
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
         } else {
