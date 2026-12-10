@@ -1,0 +1,11 @@
+.gradle/
+build/
+**/build/
+**/__pycache__/
+*.py[cod]
+local.properties
+*.apk
+*.aab
+.idea/
+.DS_Store
+backup-before-android/
